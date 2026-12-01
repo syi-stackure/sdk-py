@@ -33,7 +33,7 @@ from .config import (
     HOME_PAGE,
     MAX_HANDOFF_BODY,
     SESSION_COOKIE,
-    SESSION_MAX_AGE,
+    SESSION_COOKIE_MAX_AGE,
     SIGN_IN_PAGE,
     SIGN_OUT_PAGE,
     TOKEN_PARAM,
@@ -150,23 +150,22 @@ def verify(request: Any) -> VerifyResult:
         >>> if not result.authenticated:
         ...     return result.error.message, result.error.code
     """
-    return _check(request)
+    return _check(request)[0]
 
 
-def _check(request: Any, dev: dict[str, str] | None = None) -> VerifyResult:
+def _check(request: Any, dev: dict[str, str] | None = None) -> tuple[VerifyResult, bool]:
     try:
         normalised = to_request(request)
-        session = _validate(session_token(normalised), normalised, dev)
+        session, renewed = _validate(session_token(normalised), normalised, dev)
     except Exception as exc:
-        return VerifyResult(error=_verify_failed(exc))
+        return VerifyResult(error=_verify_failed(exc)), False
 
     user = session.user
     if not session.authenticated or user is None:
-        return VerifyResult(
-            error=VerifyError(401, "Valid authentication required", session.sign_in_url)
-        )
+        error = VerifyError(401, "Valid authentication required", session.sign_in_url)
+        return VerifyResult(error=error), False
 
-    return VerifyResult(authenticated=True, user=user)
+    return VerifyResult(authenticated=True, user=user), renewed
 
 
 def validate_session(request: Any) -> Session:
@@ -184,13 +183,15 @@ def validate_session(request: Any) -> Session:
         StackureError: On invalid input, or any transport or API failure.
     """
     normalised = to_request(request)
-    return _validate(session_token(normalised), normalised)
+    return _validate(session_token(normalised), normalised)[0]
 
 
-def _validate(token: str, request: Request, dev: dict[str, str] | None = None) -> Session:
-    session, waiting = validate_token(token, request, dev)
+def _validate(
+    token: str, request: Request, dev: dict[str, str] | None = None
+) -> tuple[Session, bool]:
+    session, waiting, renewed = validate_token(token, request, dev)
     note_events(waiting)
-    return session
+    return session, renewed
 
 
 def _verify_failed(exc: Exception) -> VerifyError:
@@ -412,12 +413,12 @@ def _adopt(request: Request, form: dict[str, str]) -> _Reply | None:
     if not token:
         return None
     try:
-        adopted = _validate(token, request).authenticated
+        adopted = _validate(token, request)[0].authenticated
     except Exception as exc:
         return _refuse(request, _verify_failed(exc))
     if not adopted:
         return None
-    session = _cookie_header(SESSION_COOKIE, token, _is_https(request), SESSION_MAX_AGE)
+    session = _cookie_header(SESSION_COOKIE, token, _is_https(request), SESSION_COOKIE_MAX_AGE)
     return 303, [("Location", _self_url(request)), session], b""
 
 
@@ -457,20 +458,22 @@ def _redeem(request: Request) -> _Reply | None:
             b'{"error":"localhost sign-in failed, reload to try again"}',
         )
 
-    session = _cookie_header(SESSION_COOKIE, token, secure, SESSION_MAX_AGE)
+    session = _cookie_header(SESSION_COOKIE, token, secure, SESSION_COOKIE_MAX_AGE)
     return 303, [("Location", _self_url(request)), *clear, session], b""
 
 
-def _auth_verify(request: Request, form: dict[str, str]) -> User | None | _Reply:
+def _auth_verify(
+    request: Request, form: dict[str, str]
+) -> tuple[User | None | _Reply, list[tuple[str, str]]]:
     local = _is_loopback(request)
     reply = _adopt(request, form)
     if local and not reply:
         reply = _stash(request, form) or _redeem(request)
     if reply:
-        return reply
+        return reply, []
 
     verifier = secrets.token_urlsafe(VERIFIER_BYTES) if local else ""
-    result = _check(request, _dev_sign_in(request, verifier) if local else None)
+    result, renewed = _check(request, _dev_sign_in(request, verifier) if local else None)
     error = result.error
     if not result.authenticated and error:
         if error.code == 401 and _accepts_html(request) and error.sign_in_url:
@@ -480,10 +483,12 @@ def _auth_verify(request: Request, form: dict[str, str]) -> User | None | _Reply
                 headers.append(
                     _cookie_header(VERIFIER_COOKIE, verifier, secure, VERIFIER_MAX_AGE)
                 )
-            return 302, headers, b""
-        return _refuse(request, error)
+            return (302, headers, b""), []
+        return _refuse(request, error), []
 
-    return result.user
+    token, secure = session_token(request), _is_https(request)
+    renewal = [_cookie_header(SESSION_COOKIE, token, secure, SESSION_COOKIE_MAX_AGE)]
+    return result.user, renewal if renewed else []
 
 
 def _send_wsgi(
@@ -594,12 +599,18 @@ def auth(*paths: str) -> Callable[[Any], Any]:
                 request = _from_asgi(scope)
                 form, receive = await _handoff_asgi(receive, request)
                 note_loop()
-                result = await asyncio.to_thread(_auth_verify, request, form)
+                result, renewal = await asyncio.to_thread(_auth_verify, request, form)
                 if isinstance(result, tuple):
                     return await _send_asgi(send, *result)
 
+                async def renewing(message: dict[str, Any]) -> None:
+                    if message["type"] == "http.response.start":
+                        cookies = [(b"set-cookie", value.encode("latin-1")) for _, value in renewal]
+                        message = {**message, "headers": [*message.get("headers", []), *cookies]}
+                    await send(message)
+
                 scope[USER_KEY] = result
-                return await app(scope, receive, send)
+                return await app(scope, receive, renewing if renewal else send)
 
             return asgi
 
@@ -608,12 +619,15 @@ def auth(*paths: str) -> Callable[[Any], Any]:
             if not _covers(prefixes, request.path):
                 return app(environ, start_response)
 
-            result = _auth_verify(request, _handoff_wsgi(environ, request))
+            result, renewal = _auth_verify(request, _handoff_wsgi(environ, request))
             if isinstance(result, tuple):
                 return _send_wsgi(start_response, *result)
 
+            def renewing(status: str, headers: list[tuple[str, str]], *rest: Any) -> Any:
+                return start_response(status, [*headers, *renewal], *rest)
+
             environ[USER_KEY] = result
-            return app(environ, start_response)
+            return app(environ, renewing)
 
         return wsgi
 

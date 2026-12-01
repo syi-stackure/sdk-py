@@ -249,14 +249,15 @@ def send_magic_link(email: str) -> MagicLinkResponse:
 
 def validate_token(
     token: str, request: Request, dev: dict[str, str] | None = None
-) -> tuple[Session, int]:
+) -> tuple[Session, int, bool]:
     """Validate an explicit session ``token`` for ``request``'s browser.
 
     ``dev`` holds the ``return`` and ``challenge`` query values of a localhost
     sign-in. With it the call is made even without a well-formed token, so
     Stackure can build that sign-in URL.
 
-    Returns the session and the ``events_waiting`` count.
+    Returns the session, the ``events_waiting`` count and whether the call
+    renewed the session.
     """
     app = app_id()
 
@@ -278,7 +279,7 @@ def validate_token(
         user=_user(data.get("user")),
         sign_in_url=data.get("sign_in_url") or "",
     )
-    return session, _events_waiting(data)
+    return session, _events_waiting(data), data.get("renewed") is True
 
 
 def _events_waiting(data: Any) -> int:
