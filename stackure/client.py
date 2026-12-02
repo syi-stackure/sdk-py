@@ -266,7 +266,7 @@ def validate_token(
             authenticated=False,
             sign_in_url=f"{required_base_url()}{SIGN_IN_PAGE}?app_id={app}",
         )
-        return session, 0
+        return session, 0, False
 
     data = _get_with_session(
         VALIDATE_PATH,
