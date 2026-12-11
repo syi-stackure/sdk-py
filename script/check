@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+venv=$(mktemp -d)
+trap 'rm -rf "$venv" dist' EXIT
+python3 -m venv "$venv"
+"$venv/bin/pip" install -q --upgrade pip build
+rm -rf dist
+"$venv/bin/python" -m build
+"$venv/bin/pip" install -q dist/*.whl
+"$venv/bin/python" -c "import stackure"
+"$venv/bin/python" -m unittest discover -s tests
