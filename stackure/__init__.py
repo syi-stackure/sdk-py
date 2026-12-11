@@ -199,9 +199,10 @@ Inspect ``code`` to branch on category: ``"validation"``, ``"auth"``,
 Releases
 --------
 
-Releases are cut from main automatically and versioned ``v1.YYYYMMDD.N``. Each
-one carries a GitHub build-provenance attestation and publishes to PyPI via
-OIDC trusted publishing.
+Releases publish to PyPI from a clean checkout of main once every check
+passes, tagged ``v1.YYYYMMDD.N``. Each tag is signed with Stackure's release key
+and lists the SHA-256 of the wheel and the source archive. Releases up to
+December 2, 2026 carry a GitHub build-provenance attestation instead.
 """
 
 from .client import send_magic_link
