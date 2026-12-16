@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+grep -rnoIE --exclude-dir={.git,node_modules,target,dist} '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' . | grep -vE ':(user@example\.com|[A-Za-z0-9._%+-]+@(mailinator|stackure|getstackure)\.com)$' && exit 1
+grep -qx 'dependencies = \[\]' pyproject.toml
 venv=$(mktemp -d)
 trap 'rm -rf "$venv" dist' EXIT
 python3 -m venv "$venv"

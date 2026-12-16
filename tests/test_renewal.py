@@ -10,7 +10,7 @@ RENEWED = "stackure_session=" + TOKEN + "; Path=/; HttpOnly; SameSite=Lax; Secur
 USER = {
     "user_id": "u",
     "account_id": "a",
-    "user_email": "a@b.co",
+    "user_email": "user@example.com",
     "user_first_name": "A",
     "user_last_name": "B",
 }
