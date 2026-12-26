@@ -64,15 +64,9 @@ def _response(deadline: float) -> type[http.client.HTTPResponse]:
     return R
 
 
-def _can_retry(method: str, attempt: int, deadline: float) -> bool:
-    return method == "GET" and attempt < MAX_RETRIES and deadline - time.monotonic() > RETRY_DELAY_S
-
-
 def _read(resp: Any) -> bytes:
     try:
         return resp.read()
-    except TimeoutError as exc:
-        raise _timeout() from exc
     except (OSError, http.client.HTTPException):
         raise
     except Exception as exc:
@@ -133,15 +127,19 @@ def _request(
 
     cls = http.client.HTTPSConnection if base.scheme == "https" else http.client.HTTPConnection
     deadline = time.monotonic() + REQUEST_TIMEOUT_S
+    delay = 0.0
     for attempt in range(MAX_RETRIES + 1):
-        if attempt:
-            time.sleep(RETRY_DELAY_S)
+        time.sleep(delay)
+        delay = RETRY_DELAY_S
+        has_retry = method == "GET" and attempt < MAX_RETRIES
+        tries = MAX_RETRIES - attempt + 1 if has_retry else 1
         conn = None
         try:
-            conn = cls(base.netloc, timeout=_left(deadline))
-            conn.response_class = _response(deadline)
+            try_deadline = time.monotonic() + _left(deadline) / tries
+            conn = cls(base.netloc, timeout=_left(try_deadline))
+            conn.response_class = _response(try_deadline)
             conn.connect()
-            conn.sock.settimeout(_left(deadline))
+            conn.sock.settimeout(_left(try_deadline))
             conn.request(method, target, body=data, headers=headers)
             resp = conn.getresponse()
             if got is not None:
@@ -149,15 +147,18 @@ def _request(
                 got.update((k.lower(), v) for k, v in resp.getheaders())
             status, payload = resp.status, _read(resp) if parse else b""
         except TimeoutError as exc:
-            raise _timeout() from exc
+            if not has_retry:
+                raise _timeout() from exc
+            delay = 0.0
+            continue
         except (OSError, http.client.HTTPException) as exc:
-            if not _can_retry(method, attempt, deadline):
+            if not has_retry or deadline - time.monotonic() <= RETRY_DELAY_S:
                 raise StackureError("network", f"network request failed: {exc}") from exc
             continue
         finally:
             if conn:
                 conn.close()
-        if status >= 500 and _can_retry(method, attempt, deadline):
+        if status >= 500 and has_retry and deadline - time.monotonic() > RETRY_DELAY_S:
             continue
         return _handle_response(status, payload, parse)
 

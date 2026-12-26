@@ -182,11 +182,13 @@ in the organization or to one of their teams in Stackure. App admins and the
 owner can always open it, so they can test sign-in first.
 
 Every call has one 2-second deadline covering connect, headers, body and any
-retry. Only reads are retried: a session check or directory call is tried once
-more after 500 ms on a 5xx or a connection failure, never on a timeout. Calls
-that change something are never retried: sending a magic link, the localhost
-sign-in code swap, sign-out and the closed organizations check. A timeout
-anywhere, including while reading the body, surfaces as ``"timeout"``.
+retry. Only reads are retried, once and on a new connection: a session check or
+directory call with no full answer in half of that time is tried again at once
+for the time left, and one that gets a 5xx or a connection failure is tried
+again after 500 ms, if more than 500 ms of the deadline remain. Calls that
+change something are never retried: sending a magic link, the localhost sign-in
+code swap, sign-out and the closed organizations check. A call still unanswered
+at the deadline, even while reading the body, surfaces as ``"timeout"``.
 
 Errors
 ------
