@@ -32,6 +32,9 @@ from .config import (
     CODE_PARAM,
     HOME_PAGE,
     MAX_HANDOFF_BODY,
+    MAX_RETURN,
+    RETURN_COOKIE,
+    RETURN_MAX_AGE,
     SESSION_COOKIE,
     SESSION_COOKIE_MAX_AGE,
     SIGN_IN_PAGE,
@@ -60,6 +63,7 @@ from .validation import is_loopback_host
 
 _logger = logging.getLogger(__name__)
 _CODE_RE = re.compile(r"^[0-9a-f]{64}$")
+_RETURN_RE = re.compile(r"/(?![/\\])[\x21-\x7e]*")
 
 type _Reply = tuple[int, list[tuple[str, str]], bytes]
 
@@ -334,6 +338,38 @@ def _accepts_html(request: Request) -> bool:
     return "text/html" in accept and "application/json" not in accept
 
 
+def _is_page_visit(request: Request) -> bool:
+    dest = request.headers.get("sec-fetch-dest", "document")
+    return request.method == "GET" and _accepts_html(request) and dest == "document"
+
+
+def _return_cookie(request: Request) -> str:
+    return f"__Host-{RETURN_COOKIE}" if _is_https(request) else RETURN_COOKIE
+
+
+def _return_path(url: str) -> str:
+    path, _, query = url.partition("?")
+    query = "&".join(p for p in query.split("&") if not p.startswith(f"{TOKEN_PARAM}="))
+    to = f"{path}?{query}" if query else path
+    fits = len(urllib.parse.quote(to, safe="")) <= MAX_RETURN
+    return to if fits and _RETURN_RE.fullmatch(to) else ""
+
+
+def _keep_return(request: Request) -> tuple[str, str]:
+    to = _return_path(_self_url(request))
+    value, age = urllib.parse.quote(to, safe=""), RETURN_MAX_AGE if to else 0
+    return _cookie_header(_return_cookie(request), value, _is_https(request), age)
+
+
+def _take_return(request: Request) -> tuple[str, list[tuple[str, str]]]:
+    kept = cookie(request, _return_cookie(request))
+    if not kept or not _is_page_visit(request):
+        return "", []
+    to = _return_path(urllib.parse.unquote(kept))
+    cleared = _cookie_header(_return_cookie(request), "", _is_https(request), 0)
+    return "" if to == _return_path(_self_url(request)) else to, [cleared]
+
+
 def _failure_page(message: str) -> str:
     return f"{base_url()}{SIGN_IN_PAGE}?state=error&message={message}"
 
@@ -483,12 +519,18 @@ def _auth_verify(
                 headers.append(
                     _cookie_header(VERIFIER_COOKIE, verifier, secure, VERIFIER_MAX_AGE)
                 )
+            elif _is_page_visit(request):
+                headers.append(_keep_return(request))
             return (302, headers, b""), []
         return _refuse(request, error), []
 
     token, secure = session_token(request), _is_https(request)
-    renewal = [_cookie_header(SESSION_COOKIE, token, secure, SESSION_COOKIE_MAX_AGE)]
-    return result.user, renewal if renewed else []
+    to, cookies = _take_return(request)
+    if renewed:
+        cookies.append(_cookie_header(SESSION_COOKIE, token, secure, SESSION_COOKIE_MAX_AGE))
+    if to:
+        return (303, [("Location", to), *cookies], b""), []
+    return result.user, cookies
 
 
 def _send_wsgi(

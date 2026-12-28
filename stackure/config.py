@@ -20,11 +20,14 @@ SESSION_COOKIE = "stackure_session"
 PLATFORM_COOKIE = "session"
 CODE_COOKIE = "stackure_code"
 VERIFIER_COOKIE = "stackure_verifier"
+RETURN_COOKIE = "stackure_return"
 TOKEN_PARAM = "session_token"
 CODE_PARAM = "stackure_code"
 SESSION_COOKIE_MAX_AGE = 400 * 24 * 3600
 CODE_MAX_AGE = 60
 VERIFIER_MAX_AGE = 900
+RETURN_MAX_AGE = 600
+MAX_RETURN = 2048
 VERIFIER_BYTES = 32
 USER_KEY = "stackure.user"
 
