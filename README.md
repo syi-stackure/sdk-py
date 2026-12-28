@@ -11,23 +11,28 @@
 pip install stackure
 ```
 
-Needs Python 3.14 or later.
+Needs Python 3.12 or later.
 
 ## Quickstart
 
-Set `STACKURE_APP_ID` and `STACKURE_APP_SECRET` from the app's page in Stackure and `STACKURE_BASE_URL` to your region's address, `https://eu.stackure.com` or `https://us.stackure.com`, then wrap your ASGI or WSGI app:
+Set `STACKURE_APP_ID` and `STACKURE_APP_SECRET` from the app's page in Stackure and `STACKURE_BASE_URL` to your region's address, `https://eu.stackure.com` or `https://us.stackure.com`, then add `auth()` to your app:
 
 ```python
 import stackure
+from fastapi import FastAPI, Request
 
-app = stackure.auth()(app)
+app = FastAPI()
+app.add_middleware(stackure.auth())
 
-# or only /admin and everything under it
-app = stackure.auth("/admin")(app)
 
-# in a view
-user = stackure.user_from_request(request)
+@app.get("/")
+def home(request: Request):
+    return f"Signed in as {stackure.user_from_request(request).user_email}"
 ```
+
+Any other ASGI or WSGI app is wrapped the same way: `app = stackure.auth()(app)`.
+
+Serve it with gunicorn, uvicorn or another server, never gevent's `pywsgi` or `wsgiref`, which let another site under your domain replace a person's session; with gevent use `gunicorn -k gevent`.
 
 ## Docs
 

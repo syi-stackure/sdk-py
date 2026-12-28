@@ -192,6 +192,7 @@ def _after_fork() -> None:
     global _draining, _loop
     _draining = threading.Lock()
     _loop = None
+    client.drop_kept()
 
 
 if sys.platform != "win32":

@@ -57,9 +57,10 @@ app-scoped session token valid only for this app, accepted by the validate
 endpoint for your app ID and never by Stackure itself.
 
 The middleware consumes it automatically: it validates the token, stores it in
-a ``stackure_session`` cookie on your own domain (not ``session``, which Flask
-uses for its own session) and redirects to the same URL as a GET. Invalid
-tokens are ignored, and handoff bodies over 4 KB are ignored.
+a ``stackure_session`` cookie on your own domain, ``__Host-stackure_session``
+over https (not ``session``, which Flask uses for its own session), and
+redirects to the same URL as a GET. Invalid tokens
+are ignored, and handoff bodies over 4 KB are ignored.
 
 Session binding
 ---------------
@@ -216,7 +217,6 @@ from .middleware import (
     directory_users,
     logout,
     mcp,
-    to_request,
     user_from_request,
     validate_session,
     verify,
@@ -226,7 +226,6 @@ from .types import (
     DirectoryUser,
     MagicLinkResponse,
     Redirect,
-    Request,
     Session,
     Team,
     User,
@@ -245,8 +244,6 @@ __all__ = [
     "directory_users",
     "directory_teams",
     "on_org_closed",
-    "to_request",
-    "Request",
     "User",
     "Session",
     "Team",

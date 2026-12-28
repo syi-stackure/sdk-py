@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 TOKEN = "11111111-1111-4111-8111-111111111111"
 SESSION = json.dumps({"authenticated": False}).encode()
 CALLS = {
-    "check": f"stackure.validate_session(stackure.Request(headers={{'cookie': 'stackure_session={TOKEN}'}}))",
+    "check": f"stackure.validate_session({{'REQUEST_METHOD': 'GET', 'HTTP_COOKIE': 'stackure_session={TOKEN}'}})",
     "link": "stackure.send_magic_link('user@example.com')",
 }
 

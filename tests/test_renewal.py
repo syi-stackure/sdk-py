@@ -1,47 +1,15 @@
 import asyncio
-import json
-import os
-import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
 
-TOKEN = "11111111-1111-4111-8111-111111111111"
-RENEWED = "stackure_session=" + TOKEN + "; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=34560000"
-USER = {
-    "user_id": "u",
-    "account_id": "a",
-    "user_email": "user@example.com",
-    "user_first_name": "A",
-    "user_last_name": "B",
-}
-BODY = {"authenticated": True, "user": USER}
-response: dict = {}
+from stub import BODY, SESSION, stub
 
+from stackure import auth
 
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self) -> None:
-        data = json.dumps(response).encode()
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-    def log_message(self, *args: object) -> None:
-        pass
-
-
-server = HTTPServer(("127.0.0.1", 0), Handler)
-threading.Thread(target=server.serve_forever, daemon=True).start()
-os.environ["STACKURE_BASE_URL"] = f"http://127.0.0.1:{server.server_port}"
-os.environ["STACKURE_APP_ID"] = TOKEN
-os.environ["STACKURE_APP_SECRET"] = "secret"
-
-from stackure import auth  # noqa: E402
+RENEWED = SESSION + "; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=34560000"
 
 
 def run_wsgi(body: dict) -> list[str]:
-    response.clear()
-    response.update(body)
+    stub.reset(body)
     sent: list[tuple[str, str]] = []
 
     def app(environ, start_response):
@@ -52,7 +20,7 @@ def run_wsgi(body: dict) -> list[str]:
         "REQUEST_METHOD": "GET",
         "PATH_INFO": "/",
         "HTTP_HOST": "app.example.com",
-        "HTTP_COOKIE": f"stackure_session={TOKEN}",
+        "HTTP_COOKIE": SESSION,
         "wsgi.url_scheme": "https",
     }
     auth()(app)(environ, lambda status, headers, *rest: sent.extend(headers))
@@ -60,8 +28,7 @@ def run_wsgi(body: dict) -> list[str]:
 
 
 def run_asgi(body: dict) -> list[str]:
-    response.clear()
-    response.update(body)
+    stub.reset(body)
     sent: list[dict] = []
 
     async def app(scope, receive, send):
@@ -77,7 +44,7 @@ def run_asgi(body: dict) -> list[str]:
         "path": "/",
         "query_string": b"",
         "scheme": "https",
-        "headers": [(b"host", b"app.example.com"), (b"cookie", f"stackure_session={TOKEN}".encode())],
+        "headers": [(b"host", b"app.example.com"), (b"cookie", SESSION.encode())],
     }
     asyncio.run(auth()(app)(scope, None, send))
     return [value.decode() for key, value in sent[0]["headers"] if key == b"set-cookie"]

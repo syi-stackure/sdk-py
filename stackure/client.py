@@ -32,6 +32,22 @@ from .types import DirectoryPage, DirectoryUser, MagicLinkResponse, Request, Ses
 from .validation import is_uuid, validate_email
 
 
+_kept: list[http.client.HTTPConnection] = []
+
+
+def drop_kept() -> None:
+    """Close the open connections, as a forked child must not share them."""
+    while conn := _take_kept():
+        conn.close()
+
+
+def _take_kept() -> http.client.HTTPConnection | None:
+    try:
+        return _kept.pop()
+    except IndexError:
+        return None
+
+
 def _timeout() -> StackureError:
     return StackureError("timeout", f"request timed out after {REQUEST_TIMEOUT_S}s")
 
@@ -133,12 +149,14 @@ def _request(
         delay = RETRY_DELAY_S
         has_retry = method == "GET" and attempt < MAX_RETRIES
         tries = MAX_RETRIES - attempt + 1 if has_retry else 1
-        conn = None
+        conn = _take_kept() if has_retry else None
+        was_kept = conn is not None
         try:
             try_deadline = time.monotonic() + _left(deadline) / tries
-            conn = cls(base.netloc, timeout=_left(try_deadline))
+            conn = conn or cls(base.netloc, timeout=_left(try_deadline))
             conn.response_class = _response(try_deadline)
-            conn.connect()
+            if not was_kept:
+                conn.connect()
             conn.sock.settimeout(_left(try_deadline))
             conn.request(method, target, body=data, headers=headers)
             resp = conn.getresponse()
@@ -146,12 +164,20 @@ def _request(
                 got.clear()
                 got.update((k.lower(), v) for k, v in resp.getheaders())
             status, payload = resp.status, _read(resp) if parse else b""
+            if method == "GET" and status < 500 and conn.sock:
+                _kept.append(conn)
+                conn = None
         except TimeoutError as exc:
+            drop_kept()
             if not has_retry:
                 raise _timeout() from exc
             delay = 0.0
             continue
         except (OSError, http.client.HTTPException) as exc:
+            drop_kept()
+            if was_kept:
+                delay = 0.0
+                continue
             if not has_retry or deadline - time.monotonic() <= RETRY_DELAY_S:
                 raise StackureError("network", f"network request failed: {exc}") from exc
             continue
@@ -171,12 +197,25 @@ def client_ip(request: Request) -> str:
     return request.remote_addr
 
 
+def is_https(request: Request) -> bool:
+    """Whether the browser's connection is secure, by its scheme or ``X-Forwarded-Proto``."""
+    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    schemes = (request.scheme, proto)
+    return "https" in schemes or "wss" in schemes
+
+
+def cookie_name(request: Request, name: str) -> str:
+    """``name`` as the browser keeps it, with ``__Host-`` over https."""
+    return f"__Host-{name}" if is_https(request) else name
+
+
 def cookie(request: Request, name: str) -> str:
     """Read a single cookie off ``request``, or ``""`` if absent."""
+    name = cookie_name(request, name)
     for part in request.headers.get("cookie", "").split(";"):
         key, sep, value = part.partition("=")
-        if sep and key.strip() == name:
-            value = value.strip()
+        if sep and key.strip(" \t") == name:
+            value = value.strip(" \t")
             if len(value) >= 2 and value[0] == value[-1] == '"':
                 value = value[1:-1]
             return value

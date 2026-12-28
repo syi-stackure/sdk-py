@@ -18,9 +18,11 @@ from typing import Any
 
 from .client import (
     cookie,
+    cookie_name,
     exchange_code,
     fetch_directory_teams,
     fetch_directory_users,
+    is_https,
     session_token,
     sign_out,
     validate_mcp,
@@ -127,13 +129,6 @@ def to_request(source: Any) -> Request:
         if "type" in source or "headers" in source:
             return _from_asgi(source)
     raise TypeError(f"cannot read an HTTP request from {type(source).__name__}")
-
-
-def _is_https(request: Request) -> bool:
-    return (
-        request.scheme == "https"
-        or request.headers.get("x-forwarded-proto", "").lower() == "https"
-    )
 
 
 def _is_loopback(request: Request) -> bool:
@@ -275,13 +270,12 @@ def user_from_request(source: Any) -> User | None:
 
 
 def _cookie_header(
-    name: str, value: str, secure: bool, max_age: int | None = None
+    request: Request, name: str, value: str, max_age: int
 ) -> tuple[str, str]:
-    parts = [f"{name}={value}", "Path=/", "HttpOnly", "SameSite=Lax"]
-    if secure:
+    parts = [f"{cookie_name(request, name)}={value}", "Path=/", "HttpOnly", "SameSite=Lax"]
+    if is_https(request):
         parts.append("Secure")
-    if max_age is not None:
-        parts.append(f"Max-Age={max_age}")
+    parts.append(f"Max-Age={max_age}")
     return ("Set-Cookie", "; ".join(parts))
 
 
@@ -314,7 +308,7 @@ def _same_origin_post(request: Request) -> bool:
     if not sent or not host:
         return False
     scheme, _, authority = sent.lower().partition("://")
-    return authority == host.lower() and (scheme == "https" or not _is_https(request))
+    return authority == host.lower() and (scheme == "https" or not is_https(request))
 
 
 def _form_origins(request: Request) -> tuple[str, ...]:
@@ -343,10 +337,6 @@ def _is_page_visit(request: Request) -> bool:
     return request.method == "GET" and _accepts_html(request) and dest == "document"
 
 
-def _return_cookie(request: Request) -> str:
-    return f"__Host-{RETURN_COOKIE}" if _is_https(request) else RETURN_COOKIE
-
-
 def _return_path(url: str) -> str:
     path, _, query = url.partition("?")
     query = "&".join(p for p in query.split("&") if not p.startswith(f"{TOKEN_PARAM}="))
@@ -358,15 +348,15 @@ def _return_path(url: str) -> str:
 def _keep_return(request: Request) -> tuple[str, str]:
     to = _return_path(_self_url(request))
     value, age = urllib.parse.quote(to, safe=""), RETURN_MAX_AGE if to else 0
-    return _cookie_header(_return_cookie(request), value, _is_https(request), age)
+    return _cookie_header(request, RETURN_COOKIE, value, age)
 
 
 def _take_return(request: Request) -> tuple[str, list[tuple[str, str]]]:
-    kept = cookie(request, _return_cookie(request))
+    kept = cookie(request, RETURN_COOKIE)
     if not kept or not _is_page_visit(request):
         return "", []
     to = _return_path(urllib.parse.unquote(kept))
-    cleared = _cookie_header(_return_cookie(request), "", _is_https(request), 0)
+    cleared = _cookie_header(request, RETURN_COOKIE, "", 0)
     return "" if to == _return_path(_self_url(request)) else to, [cleared]
 
 
@@ -454,12 +444,12 @@ def _adopt(request: Request, form: dict[str, str]) -> _Reply | None:
         return _refuse(request, _verify_failed(exc))
     if not adopted:
         return None
-    session = _cookie_header(SESSION_COOKIE, token, _is_https(request), SESSION_COOKIE_MAX_AGE)
+    session = _cookie_header(request, SESSION_COOKIE, token, SESSION_COOKIE_MAX_AGE)
     return 303, [("Location", _self_url(request)), session], b""
 
 
 def _dev_sign_in(request: Request, verifier: str) -> dict[str, str]:
-    scheme = "https" if _is_https(request) else "http"
+    scheme = "https" if is_https(request) else "http"
     digest = hashlib.sha256(verifier.encode()).digest()
     return {
         "return": f"{scheme}://{request.headers.get('host', '')}{_self_url(request)}",
@@ -471,7 +461,7 @@ def _stash(request: Request, form: dict[str, str]) -> _Reply | None:
     code = form.get(CODE_PARAM, "") if _wants_form(request, ("null", origin())) else ""
     if not _CODE_RE.fullmatch(code):
         return None
-    stash = _cookie_header(CODE_COOKIE, code, _is_https(request), CODE_MAX_AGE)
+    stash = _cookie_header(request, CODE_COOKIE, code, CODE_MAX_AGE)
     return 303, [("Location", _self_url(request)), stash], b""
 
 
@@ -479,8 +469,7 @@ def _redeem(request: Request) -> _Reply | None:
     code = cookie(request, CODE_COOKIE)
     if not code:
         return None
-    secure = _is_https(request)
-    clear = [_cookie_header(name, "", secure, 0) for name in (CODE_COOKIE, VERIFIER_COOKIE)]
+    clear = [_cookie_header(request, name, "", 0) for name in (CODE_COOKIE, VERIFIER_COOKIE)]
 
     try:
         token = exchange_code(code, cookie(request, VERIFIER_COOKIE), request)
@@ -494,7 +483,7 @@ def _redeem(request: Request) -> _Reply | None:
             b'{"error":"localhost sign-in failed, reload to try again"}',
         )
 
-    session = _cookie_header(SESSION_COOKIE, token, secure, SESSION_COOKIE_MAX_AGE)
+    session = _cookie_header(request, SESSION_COOKIE, token, SESSION_COOKIE_MAX_AGE)
     return 303, [("Location", _self_url(request)), *clear, session], b""
 
 
@@ -515,19 +504,18 @@ def _auth_verify(
         if error.code == 401 and _accepts_html(request) and error.sign_in_url:
             headers = [("Location", error.sign_in_url)]
             if local:
-                secure = _is_https(request)
                 headers.append(
-                    _cookie_header(VERIFIER_COOKIE, verifier, secure, VERIFIER_MAX_AGE)
+                    _cookie_header(request, VERIFIER_COOKIE, verifier, VERIFIER_MAX_AGE)
                 )
             elif _is_page_visit(request):
                 headers.append(_keep_return(request))
             return (302, headers, b""), []
         return _refuse(request, error), []
 
-    token, secure = session_token(request), _is_https(request)
+    token = session_token(request)
     to, cookies = _take_return(request)
     if renewed:
-        cookies.append(_cookie_header(SESSION_COOKIE, token, secure, SESSION_COOKIE_MAX_AGE))
+        cookies.append(_cookie_header(request, SESSION_COOKIE, token, SESSION_COOKIE_MAX_AGE))
     if to:
         return (303, [("Location", to), *cookies], b""), []
     return result.user, cookies
@@ -601,7 +589,7 @@ def auth(*paths: str) -> Callable[[Any], Any]:
 
     Completes Stackure's sign-in handoff by validating the POSTed
     ``session_token`` and storing it as a ``stackure_session`` cookie on your
-    domain. On success the user is attached to the request (read it back with
+    domain, ``__Host-stackure_session`` over https. On success the user is attached to the request (read it back with
     :func:`user_from_request`). Browser requests get redirected to sign-in on
     401, and to a Stackure page that says sign-in couldn't be confirmed when
     the check fails; API requests get JSON.
@@ -677,7 +665,7 @@ def auth(*paths: str) -> Callable[[Any], Any]:
 
 
 def _mcp_url(request: Request) -> str:
-    scheme = "https" if _is_https(request) else "http"
+    scheme = "https" if is_https(request) else "http"
     path = urllib.parse.quote(request.path, safe="/:@!$&'()*+,;=")
     return f"{scheme}://{request.headers.get('host', '')}{path}"
 
@@ -692,9 +680,7 @@ def _mcp_verify(request: Request) -> User | tuple[int, list[tuple[str, str]], by
     try:
         user, challenge, waiting = validate_mcp(_mcp_url(request), _bearer(request), request)
     except Exception as exc:
-        _logger.error(
-            "stackure: mcp verification failed: %s", getattr(exc, "code", type(exc).__name__)
-        )
+        _logger.error("stackure: verification error: %s", exc)
         return 503, [json_type], b'{"error":"unavailable"}'
     note_events(waiting)
 
@@ -783,9 +769,9 @@ def logout(request: Any) -> Redirect:
     try:
         normalised = to_request(request)
         if _same_origin_post(normalised):
-            clear = [_cookie_header(SESSION_COOKIE, "", _is_https(normalised), 0)]
+            clear = [_cookie_header(normalised, SESSION_COOKIE, "", 0)]
             sign_out(session_token(normalised), normalised)
             path = HOME_PAGE
     except Exception as exc:
-        _logger.error("stackure: sign-out failed: %s", getattr(exc, "code", type(exc).__name__))
+        _logger.error("stackure: sign-out error: %s", exc)
     return Redirect(303, [("Location", base_url() + path), *clear])

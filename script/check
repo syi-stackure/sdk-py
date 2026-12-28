@@ -9,6 +9,7 @@ made=${1:-$venv/dist}
 python3 -m venv "$venv"
 "$venv/bin/pip" install -q --require-hashes --no-deps --only-binary :all: -r script/requirements.txt
 "$venv/bin/python" -m build --no-isolation --outdir "$made"
-"$venv/bin/pip" install -q --no-index --no-deps "$made"/*.whl
-"$venv/bin/python" -c "import stackure"
-"$venv/bin/python" -m unittest discover -s tests
+export UV_CACHE_DIR=$venv/cache UV_PYTHON_INSTALL_DIR=$venv/pythons PYTHONSAFEPATH=1
+for python in 3.12 3.14; do
+  "$venv/bin/uv" run -q --no-project --python "$python" --with "$(echo "$made"/*.whl)" python -m unittest discover -s tests
+done

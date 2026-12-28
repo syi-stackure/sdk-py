@@ -1,10 +1,9 @@
 import asyncio
 import io
-import os
 import unittest
 import urllib.parse
 
-from test_renewal import BODY, TOKEN, response
+from stub import BASE, BODY, SESSION, TOKEN, stub
 
 from stackure import auth
 
@@ -12,7 +11,6 @@ PAGE = "text/html,application/xhtml+xml,*/*;q=0.8"
 DEEP = "/app/orders?a=1&b=%3B%2F"
 KEPT = "__Host-stackure_return=" + urllib.parse.quote(DEEP, safe="")
 CLEARED = "__Host-stackure_return=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0"
-SESSION = f"stackure_session={TOKEN}"
 
 type Answer = tuple[int, str, list[str]]
 
@@ -73,8 +71,7 @@ def send_asgi(method: str, target: str, headers: dict[str, str], body: bytes) ->
 
 class ReturnTest(unittest.TestCase):
     def setUp(self) -> None:
-        response.clear()
-        response.update(BODY)
+        stub.reset(BODY)
 
     def each(self, method="GET", target="/app", headers=None, body=b""):
         headers = {"host": "app.example.com", "accept": PAGE, **(headers or {})}
@@ -91,7 +88,7 @@ class ReturnTest(unittest.TestCase):
                 cookies, [f"{KEPT}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=600"]
             )
         form = {
-            "origin": os.environ["STACKURE_BASE_URL"],
+            "origin": BASE,
             "content-type": "application/x-www-form-urlencoded",
         }
         for got in self.each("POST", headers=form, body=f"session_token={TOKEN}".encode()):
