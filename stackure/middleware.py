@@ -67,7 +67,13 @@ _logger = logging.getLogger(__name__)
 _CODE_RE = re.compile(r"^[0-9a-f]{64}$")
 _RETURN_RE = re.compile(r"/(?![/\\])[\x21-\x7e]*")
 
+_HEADER_MESSAGES = ("http.response.start", "websocket.accept", "websocket.http.response.start")
+
 type _Reply = tuple[int, list[tuple[str, str]], bytes]
+
+
+def _wsgi_text(value: str) -> str:
+    return value.encode("latin-1", "replace").decode("utf-8", "replace")
 
 
 def _from_wsgi(environ: dict[str, Any]) -> Request:
@@ -81,9 +87,7 @@ def _from_wsgi(environ: dict[str, Any]) -> Request:
             headers[name] = environ[key]
     return Request(
         method=(environ.get("REQUEST_METHOD") or "GET").upper(),
-        path=((environ.get("SCRIPT_NAME", "") + environ.get("PATH_INFO", "")) or "/")
-        .encode("latin-1", "replace")
-        .decode("utf-8", "replace"),
+        path=_wsgi_text(environ.get("SCRIPT_NAME", "") + environ.get("PATH_INFO", "")) or "/",
         query=environ.get("QUERY_STRING", ""),
         headers=headers,
         remote_addr=environ.get("REMOTE_ADDR", ""),
@@ -534,15 +538,28 @@ def _send_wsgi(
     return [body]
 
 
+def _needs_check(scope: dict[str, Any]) -> bool:
+    kind = scope.get("type")
+    if kind not in ("http", "websocket", "lifespan"):
+        raise ValueError(f"stackure: cannot check ASGI scope type {kind!r}")
+    return kind != "lifespan"
+
+
 async def _send_asgi(
+    scope: dict[str, Any],
     send: Callable[[dict[str, Any]], Any],
     status: int,
     headers: list[tuple[str, str]],
     body: bytes = b"",
 ) -> None:
+    kind = "http.response"
+    if scope["type"] == "websocket":
+        kind = "websocket.http.response"
+        if kind not in (scope.get("extensions") or {}):
+            return await send({"type": "websocket.close", "code": 1008})
     await send(
         {
-            "type": "http.response.start",
+            "type": f"{kind}.start",
             "status": status,
             "headers": [
                 (key.lower().encode("latin-1"), value.encode("latin-1"))
@@ -550,7 +567,7 @@ async def _send_asgi(
             ],
         }
     )
-    await send({"type": "http.response.body", "body": body})
+    await send({"type": f"{kind}.body", "body": body})
 
 
 def _is_asgi(app: Any) -> bool:
@@ -562,8 +579,7 @@ def _is_asgi(app: Any) -> bool:
 
 
 def _normal_path(path: str) -> str:
-    path = posixpath.normpath(re.sub(r"/+", "/", path))
-    return "/" if path == "." else path
+    return posixpath.normpath("/" + path.lstrip("/"))
 
 
 def _prefixes(paths: tuple[str, ...]) -> tuple[str, ...]:
@@ -573,10 +589,15 @@ def _prefixes(paths: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(_normal_path(path).rstrip("/").casefold() for path in paths)
 
 
-def _covers(prefixes: tuple[str, ...], path: str) -> bool:
-    if not prefixes:
+def _covers(prefixes: tuple[str, ...], path: str, root: str, app_root: str = "") -> bool:
+    if not prefixes or not path.startswith("/"):
         return True
-    seen = {path.casefold(), _normal_path(path).casefold()}
+    path = path.rstrip("\n")
+    views = {path, root + path, app_root + path}
+    for mount in filter(None, (root, app_root)):
+        views.add(path.split(mount, 1)[-1])
+        views.add(_normal_path(path).removeprefix(_normal_path(mount)))
+    seen = {form.casefold() for view in views for form in ("/" + view.lstrip("/"), _normal_path(view))}
     return any(
         prefix == "" or candidate == prefix or candidate.startswith(prefix + "/")
         for prefix in prefixes
@@ -589,16 +610,30 @@ def auth(*paths: str) -> Callable[[Any], Any]:
 
     Completes Stackure's sign-in handoff by validating the POSTed
     ``session_token`` and storing it as a ``stackure_session`` cookie on your
-    domain, ``__Host-stackure_session`` over https. On success the user is attached to the request (read it back with
-    :func:`user_from_request`). Browser requests get redirected to sign-in on
-    401, and to a Stackure page that says sign-in couldn't be confirmed when
-    the check fails; API requests get JSON.
+    domain, ``__Host-stackure_session`` over https. On success the user is
+    attached to the request (read it back with :func:`user_from_request`).
+    Browser requests get redirected to sign-in on 401, and to a Stackure page
+    that says sign-in couldn't be confirmed when the check fails; API requests
+    get JSON.
 
-    With no paths, every request is checked. Pass paths to check only those
-    routes and everything under them, such as ``auth("/admin")``; other
-    requests reach your app unchecked, with no user attached. Matching ignores
-    case, repeated slashes and dot segments. Include the path of the app's
-    registered URL, since that's where Stackure posts the sign-in handoff.
+    With no paths, every request is checked, and so is every ASGI WebSocket as
+    it opens: one that isn't signed in is refused before your app sees it.
+    Lifespan events pass through; any other ASGI scope type raises
+    ``ValueError``.
+
+    Pass paths to check only those routes and everything under them, such as
+    ``auth("/admin")``; other requests reach your app unchecked, with no user
+    attached. A path matches with or without the prefix the app is served
+    under, its ASGI ``root_path`` or WSGI ``SCRIPT_NAME``. When an ASGI app
+    sets its own prefix, pass the path with that prefix too, such as with
+    Django's ``FORCE_SCRIPT_NAME``, or FastAPI's ``root_path`` when another
+    middleware sits between it and :func:`auth`. Matching ignores case,
+    repeated slashes and dot segments. An ASGI path that doesn't start with
+    ``/`` is always checked. Include the path of the app's registered URL,
+    since that's where Stackure posts the sign-in handoff.
+
+    A page on a sibling subdomain sends the session cookie too, so check
+    ``Origin`` before your app accepts a WebSocket.
 
     On localhost or 127.0.0.1 with the app's development secret, sign-in
     returns to the page that asked for it: Stackure posts a one-time code
@@ -621,9 +656,11 @@ def auth(*paths: str) -> Callable[[Any], Any]:
 
     def factory(app: Any) -> Any:
         if _is_asgi(app):
+            app_root = "" if hasattr(app, "import_name") else getattr(app, "root_path", None) or ""
 
             async def asgi(scope: dict[str, Any], receive: Any, send: Any) -> Any:
-                if scope.get("type") != "http" or not _covers(prefixes, scope.get("path") or "/"):
+                path, root = scope.get("path") or "/", scope.get("root_path") or ""
+                if not _needs_check(scope) or not _covers(prefixes, path, root, app_root):
                     return await app(scope, receive, send)
 
                 request = _from_asgi(scope)
@@ -631,12 +668,12 @@ def auth(*paths: str) -> Callable[[Any], Any]:
                 note_loop()
                 result, renewal = await asyncio.to_thread(_auth_verify, request, form)
                 if isinstance(result, tuple):
-                    return await _send_asgi(send, *result)
+                    return await _send_asgi(scope, send, *result)
 
                 async def renewing(message: dict[str, Any]) -> None:
-                    if message["type"] == "http.response.start":
+                    if message["type"] in _HEADER_MESSAGES:
                         cookies = [(b"set-cookie", value.encode("latin-1")) for _, value in renewal]
-                        message = {**message, "headers": [*message.get("headers", []), *cookies]}
+                        message = {**message, "headers": [*(message.get("headers") or []), *cookies]}
                     await send(message)
 
                 scope[USER_KEY] = result
@@ -646,7 +683,7 @@ def auth(*paths: str) -> Callable[[Any], Any]:
 
         def wsgi(environ: dict[str, Any], start_response: Any) -> Any:
             request = _from_wsgi(environ)
-            if not _covers(prefixes, request.path):
+            if not _covers(prefixes, request.path, _wsgi_text(environ.get("SCRIPT_NAME", ""))):
                 return app(environ, start_response)
 
             result, renewal = _auth_verify(request, _handoff_wsgi(environ, request))
@@ -694,10 +731,11 @@ def mcp() -> Callable[[Any], Any]:
     """Middleware that enforces authentication on an MCP endpoint, for ASGI or WSGI apps.
 
     AI clients sign users in through Stackure and send the credential it
-    issues as ``Authorization: Bearer``. Every MCP request is checked against
-    Stackure in real time with the same app secret as :func:`auth`; cookies
-    are ignored. On success the user is attached to the request (read it back
-    with :func:`user_from_request`).
+    issues as ``Authorization: Bearer``. Every MCP request, and every ASGI
+    WebSocket as it opens, is checked against Stackure in real time with the
+    same app secret as :func:`auth`; cookies are ignored. On success the
+    user is attached to the request (read it back with
+    :func:`user_from_request`).
 
     Never redirects and never touches cookies. A request that is not signed in
     gets a 401 with the ``WWW-Authenticate`` header AI clients follow to sign
@@ -715,13 +753,13 @@ def mcp() -> Callable[[Any], Any]:
         if _is_asgi(app):
 
             async def asgi(scope: dict[str, Any], receive: Any, send: Any) -> Any:
-                if scope.get("type") != "http":
+                if not _needs_check(scope):
                     return await app(scope, receive, send)
 
                 note_loop()
                 result = await asyncio.to_thread(_mcp_verify, _from_asgi(scope))
                 if not isinstance(result, User):
-                    return await _send_asgi(send, *result)
+                    return await _send_asgi(scope, send, *result)
 
                 scope[USER_KEY] = result
                 return await app(scope, receive, send)

@@ -32,6 +32,10 @@ def home(request: Request):
 
 Any other ASGI or WSGI app is wrapped the same way: `app = stackure.auth()(app)`.
 
+`auth()` checks every request, and every WebSocket as it opens. `auth("/admin")` checks only `/admin` and everything under it, with or without the prefix the app is served under. When an ASGI app sets its own prefix, pass the path with that prefix too, such as with Django's `FORCE_SCRIPT_NAME`, or FastAPI's `root_path` when another middleware sits between it and `auth`.
+
+A page on a sibling subdomain sends the session cookie too, so check `Origin` before your app accepts a WebSocket.
+
 Serve it with gunicorn, uvicorn or another server, never gevent's `pywsgi` or `wsgiref`, which let another site under your domain replace a person's session; with gevent use `gunicorn -k gevent`.
 
 ## Docs

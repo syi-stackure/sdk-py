@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import threading
@@ -40,7 +41,52 @@ def mcp(authorization: str = "", query: str = "") -> tuple[str, dict, list[str]]
     return serve(stackure.mcp(), {**request, "QUERY_STRING": query})
 
 
+def open_websocket(middleware, headers: dict[str, str], extensions: dict | None = None) -> tuple[list[dict], list]:
+    sent: list[dict] = []
+    users: list = []
+
+    async def app(scope, receive, send):
+        users.append(stackure.user_from_request(scope))
+        await send({"type": "websocket.accept"})
+
+    async def send(message):
+        sent.append(message)
+
+    encoded = [(k.encode(), v.encode()) for k, v in {"host": "app.example.com", **headers}.items()]
+    scope = {"type": "websocket", "scheme": "wss", "path": "/mcp", "headers": encoded, "extensions": extensions}
+    asyncio.run(middleware(app)(scope, None, send))
+    return sent, [user and user.user_email for user in users]
+
+
 class ApiTest(unittest.TestCase):
+    def test_websocket_opens_only_when_signed_in(self) -> None:
+        denial = {"websocket.http.response": {}}
+        for middleware in (stackure.auth(), stackure.auth("/mcp"), stackure.mcp()):
+            stub.reset({"authenticated": False, "www_authenticate": "Bearer"})
+            sent, users = open_websocket(middleware, {"origin": "https://evil.example"})
+            self.assertEqual((sent, users), ([{"type": "websocket.close", "code": 1008}], []))
+            sent, users = open_websocket(middleware, {}, denial)
+            self.assertEqual((sent[0]["type"], sent[0]["status"]), ("websocket.http.response.start", 401))
+            self.assertEqual((sent[1]["type"], users), ("websocket.http.response.body", []))
+            stub.reset(BODY)
+            sent, users = open_websocket(middleware, {"cookie": SESSION, "authorization": f"Bearer {TOKEN}"})
+            self.assertEqual((sent[0]["type"], users), ("websocket.accept", ["user@example.com"]))
+        stub.reset({**BODY, "renewed": True})
+        sent, _ = open_websocket(stackure.auth(), {"cookie": SESSION})
+        self.assertIn(SESSION.encode(), dict(sent[0]["headers"])[b"set-cookie"])
+
+    def test_lifespan_passes_and_unknown_scope_is_refused(self) -> None:
+        seen: list[str] = []
+
+        async def app(scope, receive, send):
+            seen.append(scope["type"])
+
+        for middleware in (stackure.auth(), stackure.auth("/admin"), stackure.mcp()):
+            asyncio.run(middleware(app)({"type": "lifespan"}, None, None))
+            with self.assertRaises(ValueError):
+                asyncio.run(middleware(app)({"type": "other", "path": "/"}, None, None))
+        self.assertEqual(seen, ["lifespan"] * 3)
+
     def test_directory_page_keeps_people_cursor_and_total(self) -> None:
         stub.reset([USER], headers={"X-Next-Cursor": "next", "X-Total-Count": "7"})
         page = stackure.directory_users(environ())

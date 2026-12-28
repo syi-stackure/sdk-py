@@ -6,7 +6,7 @@ os.environ.setdefault("STACKURE_BASE_URL", "https://eu.stackure.com")
 os.environ.setdefault("STACKURE_APP_ID", "22222222-2222-4222-8222-222222222222")
 os.environ.setdefault("STACKURE_APP_SECRET", "secret")
 
-from stackure import auth, validate_session, verify  # noqa: E402
+from stackure import auth, mcp, validate_session, verify  # noqa: E402
 
 PAGE = "text/html,application/xhtml+xml,*/*;q=0.8"
 
@@ -60,6 +60,48 @@ class NoSessionTest(unittest.TestCase):
         asyncio.run(auth()(app)(scope, None, send))
         self.assertEqual(sent[0]["status"], 302)
         self.assertIn((b"location", sign_in_url().encode()), sent[0]["headers"])
+
+    def test_path_is_checked_under_any_prefix(self) -> None:
+        def wsgi_app(environ, start_response):
+            start_response("200 OK", [])
+            return []
+
+        async def asgi_app(scope, receive, send):
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+
+        async def fast_app(scope, receive, send):
+            await asgi_app(scope, receive, send)
+
+        fast_app.root_path = "/api"
+
+        def ask_wsgi(root: str, path: str) -> int:
+            sent: list[str] = []
+            request = {**environ(), "SCRIPT_NAME": root, "PATH_INFO": path}
+            auth("/admin")(wsgi_app)(request, lambda status, headers, *rest: sent.append(status))
+            return int(sent[0][:3])
+
+        def ask_asgi(root: str, path: str, app=asgi_app, checked: str = "/admin") -> int:
+            sent: list[dict] = []
+
+            async def send(message):
+                sent.append(message)
+
+            scope = {"type": "http", "root_path": root, "path": path, "headers": [(b"host", b"app.example.com")]}
+            asyncio.run(auth(checked)(app)(scope, None, send))
+            return sent[0]["status"]
+
+        for root, path in (("/api", "/admin"), ("/api/", "/admin/x"), ("/api", "admin"), ("/admin", "/x")):
+            with self.subTest(root=root, path=path):
+                self.assertEqual(ask_wsgi(root, path), 302)
+                self.assertEqual(ask_asgi(root, root + path), 401)
+                self.assertEqual(ask_asgi(root, path), 401)
+        self.assertEqual(ask_asgi("/api", "/x/api/admin"), 401)
+        self.assertEqual(ask_asgi("", "/api/admin", fast_app), 401)
+        self.assertEqual(ask_asgi("", "/admin", fast_app, "/api/admin"), 401)
+        for path in ("http://z/admin", "x:/admin", "http://z/public?/api/admin"):
+            self.assertEqual(ask_asgi("", path), 401)
+        self.assertEqual(ask_wsgi("/api", "/administrator"), 200)
+        self.assertEqual(ask_asgi("/api", "/api/administrator"), 200)
 
     def test_verify_answers_401_with_sign_in_url(self) -> None:
         result = verify(environ())
