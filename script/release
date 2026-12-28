@@ -1,25 +1,37 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-: "${PYPI_TOKEN:?PYPI_TOKEN is not set}"
-: "${STACKURE_RELEASE_KEY:?STACKURE_RELEASE_KEY is not set}"
-git fetch -q --tags origin main
-[ -z "$(git status --porcelain)" ] && [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || { echo "release needs a clean checkout of origin/main" >&2; exit 1; }
-version=1.$(date -u +%Y%m%d).$(git tag -l 'v1.*' | awk -F. '$3>n{n=$3}END{print n+1}')
-script/check
-venv=$(mktemp -d)
-key=$(mktemp)
-trap 'git checkout -- pyproject.toml; rm -rf "$venv" "$key" dist' EXIT
-printf '%s\n' "$STACKURE_RELEASE_KEY" > "$key"
-[ "$(ssh-keygen -y -f "$key" | cut -d' ' -f1,2)" = "$(curl -sSf https://stackure.com/release-key.pub | cut -d' ' -f1,2)" ] || { echo "STACKURE_RELEASE_KEY is not the key at https://stackure.com/release-key.pub" >&2; exit 1; }
-sed -i -E "s/^version = \"[^\"]*\"/version = \"$version\"/" pyproject.toml
-python3 -m venv "$venv"
-"$venv/bin/pip" install -q --upgrade pip build twine
-rm -rf dist
-"$venv/bin/python" -m build
-"$venv/bin/pip" install -q dist/*.whl
-"$venv/bin/python" -c "import stackure"
-"$venv/bin/python" -m unittest discover -s tests
-git -c gpg.format=ssh -c gpg.ssh.program=ssh-keygen -c user.signingkey="$key" tag -s "v$version" -m "stackure $version" -m "$(cd dist && sha256sum *)"
-TWINE_USERNAME=__token__ TWINE_PASSWORD="$PYPI_TOKEN" "$venv/bin/python" -m twine upload dist/*
-git push origin "v$version"
+step=$1 made=$2 secrets=$3
+case $step in
+build)
+  git fetch -q --tags origin main
+  [ -z "$(git status --porcelain)" ] && [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || { echo "release needs a clean checkout of origin/main" >&2; exit 1; }
+  version=1.$(date -u +%Y%m%d).$(git tag -l 'v1.*' | awk -F. '$3>n{n=$3}END{print n+1}')
+  sed -i -E "s/^version = \"[^\"]*\"/version = \"$version\"/" pyproject.toml
+  script/check "$made"
+  ;;
+sign)
+  git fetch -q --tags origin
+  version=1.$(date -u +%Y%m%d).$(git tag -l 'v1.*' | awk -F. '$3>n{n=$3}END{print n+1}')
+  key=$secrets/STACKURE_RELEASE_KEY
+  [ "$(ssh-keygen -y -f "$key" | cut -d' ' -f1,2)" = "$(curl -sSf https://stackure.com/release-key.pub | cut -d' ' -f1,2)" ] || { echo "STACKURE_RELEASE_KEY is not the key at https://stackure.com/release-key.pub" >&2; exit 1; }
+  sums=$(cd "$made" && sha256sum "stackure-$version-py3-none-any.whl" "stackure-$version.tar.gz")
+  git -c gpg.format=ssh -c gpg.ssh.program=ssh-keygen -c user.signingkey="$key" tag -s "v$version" -m "stackure $version" -m "$sums"
+  git cat-file tag "v$version" >"$made/tag"
+  ;;
+publish)
+  version=$(sed -n 's/^tag v//p' "$made/tag")
+  venv=$(mktemp -d)
+  python3 -m venv "$venv"
+  "$venv/bin/pip" install -q --require-hashes --no-deps --only-binary :all: -r script/requirements.txt
+  TWINE_USERNAME=__token__ TWINE_PASSWORD=$(cat "$secrets/PYPI_TOKEN") "$venv/bin/python" -m twine upload --non-interactive "$made/stackure-$version-py3-none-any.whl" "$made/stackure-$version.tar.gz"
+  ;;
+push)
+  version=$(sed -n 's/^tag v//p' "$made/tag")
+  git push origin "$(git hash-object -t tag -w "$made/tag"):refs/tags/v$version"
+  ;;
+*)
+  echo "no release step $step" >&2
+  exit 1
+  ;;
+esac
