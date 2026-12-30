@@ -14,6 +14,7 @@ from .config import (
     DIRECTORY_USERS_PATH,
     EXCHANGE_PATH,
     MAGIC_LINK_PATH,
+    MAX_CHECK_OUTAGE_S,
     MAX_RETRIES,
     PLATFORM_COOKIE,
     REQUEST_TIMEOUT_S,
@@ -33,6 +34,19 @@ from .validation import is_uuid, validate_email
 
 
 _kept: list[http.client.HTTPConnection] = []
+_checks_failing_since: float | None = None
+
+
+def note_failed_check() -> bool:
+    global _checks_failing_since
+    now = time.monotonic()
+    since = _checks_failing_since = _checks_failing_since or now
+    return now - since > MAX_CHECK_OUTAGE_S
+
+
+def _note_answered_check() -> None:
+    global _checks_failing_since
+    _checks_failing_since = None
 
 
 def drop_kept() -> None:
@@ -319,6 +333,7 @@ def validate_token(
         user=_user(data.get("user")),
         sign_in_url=data.get("sign_in_url") or "",
     )
+    _note_answered_check()
     return session, _events_waiting(data), data.get("renewed") is True
 
 
@@ -448,6 +463,7 @@ def validate_mcp(url: str, token: str, request: Request) -> tuple[User | None, s
         ip=client_ip(request),
     )
     user = _user(data.get("user")) if data.get("authenticated") else None
+    _note_answered_check()
     return user, data.get("www_authenticate") or "Bearer", _events_waiting(data)
 
 

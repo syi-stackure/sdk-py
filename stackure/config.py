@@ -12,6 +12,7 @@ from .validation import is_loopback_host, is_uuid
 REQUEST_TIMEOUT_S = 2.0
 MAX_RETRIES = 1
 RETRY_DELAY_S = 0.5
+MAX_CHECK_OUTAGE_S = 60.0
 MAX_EVENTS = 100
 MAX_KNOCK_AGE_S = 300
 KNOCK_WAIT_S = 20.0  # under the 30 seconds a gunicorn worker has by default

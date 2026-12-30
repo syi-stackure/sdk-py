@@ -23,6 +23,7 @@ from .client import (
     fetch_directory_teams,
     fetch_directory_users,
     is_https,
+    note_failed_check,
     session_token,
     sign_out,
     validate_mcp,
@@ -49,6 +50,7 @@ from .config import (
     base_url,
     origin,
 )
+from .errors import StackureError
 from .events import knock_status, knock_status_async, note_events, note_loop
 from .types import (
     DirectoryPage,
@@ -197,8 +199,14 @@ def _validate(
     return session, renewed
 
 
+def _log_check_error(exc: Exception) -> None:
+    refused = not isinstance(exc, StackureError) or exc.code == "validation" or (exc.status_code or 0) // 100 == 4
+    level = logging.ERROR if refused or note_failed_check() else logging.INFO
+    _logger.log(level, "stackure: verification error: %s", exc)
+
+
 def _verify_failed(exc: Exception) -> VerifyError:
-    _logger.error("stackure: verification error: %s", exc)
+    _log_check_error(exc)
     return VerifyError(500, "Authentication verification failed")
 
 
@@ -740,7 +748,7 @@ def _mcp_verify(request: Request) -> User | tuple[int, list[tuple[str, str]], by
     try:
         user, challenge, waiting = validate_mcp(_mcp_url(request), _bearer(request), request)
     except Exception as exc:
-        _logger.error("stackure: verification error: %s", exc)
+        _log_check_error(exc)
         return 503, [json_type], b'{"error":"unavailable"}'
     note_events(waiting)
 
