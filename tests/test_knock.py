@@ -185,14 +185,14 @@ class KnockTest(unittest.TestCase):
         events._org_closed = lambda org: None
         hang_up = threading.Event()
         with events._draining, mock.patch.object(events, "KNOCK_WAIT_S", 0.2):
-            before = threading.active_count()
+            before = set(threading.enumerate())
             got: list[int] = []
             for send in [wsgi(stackure.auth())] * 20 + [asgi(stackure.auth(), hang_up)] * 20:
                 threading.Thread(target=lambda send=send: got.append(send(knock("secret")))).start()
             hang_up.set()
-            for thread in threading.enumerate()[before:]:
+            for thread in set(threading.enumerate()) - before:
                 thread.join()
-            self.assertEqual((got, threading.active_count(), events._waiting), ([503] * 40, before, set()))
+            self.assertEqual((got, set(threading.enumerate()) - before, events._waiting), ([503] * 40, set(), set()))
 
     def test_app_id_in_capitals_checks_the_same_signature(self) -> None:
         app, at = "abcdef11-1111-4111-8111-111111111111", int(time.time())
