@@ -134,10 +134,19 @@ organizations under it. Register one function to do that::
 
 ``account_id`` is the closed organization's ID, the same value as
 ``User.account_id``. There is no scheduled job, endpoint or setting to add.
-The SDK checks once when :func:`on_org_closed` is called, and Stackure reports
-new closures on the session checks the SDK already makes. The SDK then runs
-the function in a background thread, once for each closed organization, and
-tells Stackure each one is done when the function returns.
+Stackure tells the app at once with a signed POST to its registered URL, or its
+MCP URL, that says only that closures wait. :func:`auth` and :func:`mcp` check
+the signature and answer it on any path, before your code and before any
+session check. The SDK also checks once when :func:`on_org_closed` is called,
+and Stackure reports waiting closures on the session checks the SDK already
+makes. The SDK then runs the function in a thread, once for each closed
+organization, and tells Stackure each one is done when the function returns.
+
+Wrapped around the whole app as in the Quickstart, :func:`auth` answers before
+any CSRF check of Django, Flask or FastAPI. Let a POST with a
+``Stackure-Signature`` header through a firewall or bot filter in front of the
+app. If one can't get through, Stackure tries again for about 7 days, and the
+next session check still delivers.
 
 It can also be an ``async`` function. It then runs on the app's event loop,
 the one serving requests through :func:`auth` or :func:`mcp`, so it can use
@@ -147,12 +156,22 @@ the app's lifespan. Registered with no running loop, such as at import, it
 waits for the first session check. With no loop serving requests, as in a WSGI
 app, the SDK runs it in that thread with :func:`asyncio.run`.
 
-The same organization can arrive again, for example when the app stops
-between deleting and telling Stackure, so the function must also succeed when
-there is nothing left to delete. When it raises, or the app's event loop stops
-before it finishes, the SDK logs it and tries that organization again on a
-later check, at least 5 minutes later. Stackure keeps each one waiting for
-1 year.
+The function must be safe to repeat and to overlap: the same organization can
+arrive again, for example when the app stops between deleting and telling
+Stackure, and 2 workers of the app can delete it at the same time. It must also
+succeed when there is nothing left to delete. When it raises, or the app's event
+loop stops before it finishes, the SDK logs it, goes on to the next
+organization, and tries that one again when Stackure next tells it or on a later
+check, at least 5 minutes later. When it still runs after 5 minutes, the SDK
+logs that, goes on to the next organization, and tells Stackure when it ends.
+Stackure keeps each one waiting for 1 year.
+
+Stackure's POST is answered when the deletes are done, or under WSGI after 20
+seconds at most. Stackure waits 1 minute for the answer, and a delete carries on
+after that for as long as the process runs. Some hosts, such as serverless ones,
+stop a process once it has answered or its caller has hung up, or end a request
+sooner. There, hand a delete that can take longer to the host's own background
+job, or do it in steps that are safe to repeat and raise until all are done.
 
 Until :func:`on_org_closed` is registered, the SDK logs once that closed
 organizations are waiting, and the app's page in Stackure shows how many.

@@ -13,6 +13,9 @@ REQUEST_TIMEOUT_S = 2.0
 MAX_RETRIES = 1
 RETRY_DELAY_S = 0.5
 MAX_EVENTS = 100
+MAX_KNOCK_AGE_S = 300
+KNOCK_WAIT_S = 20.0  # under the 30 seconds a gunicorn worker has by default
+DELETE_WAIT_S = 300.0  # as long as Stackure holds an event for the app that took it
 LOOP_CHECK_S = 1.0
 MAX_HANDOFF_BODY = 4096
 
@@ -78,7 +81,7 @@ def _read_base_url() -> tuple[str, str, str]:
 
 def _read() -> _Env:
     base, base_error, origin = _read_base_url()
-    app = os.environ.get("STACKURE_APP_ID", "")
+    app = os.environ.get("STACKURE_APP_ID", "").lower()
     secret = os.environ.get("STACKURE_APP_SECRET", "")
     if not app:
         app_error = "STACKURE_APP_ID is not set"

@@ -49,7 +49,7 @@ from .config import (
     base_url,
     origin,
 )
-from .events import note_events, note_loop
+from .events import knock_status, knock_status_async, note_events, note_loop
 from .types import (
     DirectoryPage,
     DirectoryUser,
@@ -525,6 +525,21 @@ def _auth_verify(
     return result.user, cookies
 
 
+def _is_knock(request: Request) -> bool:
+    return request.method == "POST" and "stackure-signature" in request.headers
+
+
+def _knock_reply(status: int) -> _Reply:
+    if status == 204:
+        return status, [], b""
+    error = b"invalid signature" if status == 401 else b"closed organizations not deleted yet"
+    return status, [("Content-Type", "application/json")], b'{"error":"' + error + b'"}'
+
+
+def _length(status: int, body: bytes) -> list[tuple[str, str]]:
+    return [] if status == 204 else [("Content-Length", str(len(body)))]
+
+
 def _send_wsgi(
     start_response: Callable[..., Any],
     status: int,
@@ -533,7 +548,7 @@ def _send_wsgi(
 ) -> list[bytes]:
     start_response(
         f"{status} {HTTPStatus(status).phrase}",
-        [*headers, ("Content-Length", str(len(body)))],
+        [*headers, *_length(status, body)],
     )
     return [body]
 
@@ -563,7 +578,7 @@ async def _send_asgi(
             "status": status,
             "headers": [
                 (key.lower().encode("latin-1"), value.encode("latin-1"))
-                for key, value in [*headers, ("content-length", str(len(body)))]
+                for key, value in [*headers, *_length(status, body)]
             ],
         }
     )
@@ -660,10 +675,16 @@ def auth(*paths: str) -> Callable[[Any], Any]:
 
             async def asgi(scope: dict[str, Any], receive: Any, send: Any) -> Any:
                 path, root = scope.get("path") or "/", scope.get("root_path") or ""
-                if not _needs_check(scope) or not _covers(prefixes, path, root, app_root):
+                if not _needs_check(scope):
                     return await app(scope, receive, send)
 
                 request = _from_asgi(scope)
+                if _is_knock(request):
+                    note_loop()
+                    return await _send_asgi(scope, send, *_knock_reply(await knock_status_async(request.headers["stackure-signature"], receive)))
+                if not _covers(prefixes, path, root, app_root):
+                    return await app(scope, receive, send)
+
                 form, receive = await _handoff_asgi(receive, request)
                 note_loop()
                 result, renewal = await asyncio.to_thread(_auth_verify, request, form)
@@ -683,6 +704,8 @@ def auth(*paths: str) -> Callable[[Any], Any]:
 
         def wsgi(environ: dict[str, Any], start_response: Any) -> Any:
             request = _from_wsgi(environ)
+            if _is_knock(request):
+                return _send_wsgi(start_response, *_knock_reply(knock_status(request.headers["stackure-signature"])))
             if not _covers(prefixes, request.path, _wsgi_text(environ.get("SCRIPT_NAME", ""))):
                 return app(environ, start_response)
 
@@ -757,7 +780,10 @@ def mcp() -> Callable[[Any], Any]:
                     return await app(scope, receive, send)
 
                 note_loop()
-                result = await asyncio.to_thread(_mcp_verify, _from_asgi(scope))
+                request = _from_asgi(scope)
+                if _is_knock(request):
+                    return await _send_asgi(scope, send, *_knock_reply(await knock_status_async(request.headers["stackure-signature"], receive)))
+                result = await asyncio.to_thread(_mcp_verify, request)
                 if not isinstance(result, User):
                     return await _send_asgi(scope, send, *result)
 
@@ -767,7 +793,10 @@ def mcp() -> Callable[[Any], Any]:
             return asgi
 
         def wsgi(environ: dict[str, Any], start_response: Any) -> Any:
-            result = _mcp_verify(_from_wsgi(environ))
+            request = _from_wsgi(environ)
+            if _is_knock(request):
+                return _send_wsgi(start_response, *_knock_reply(knock_status(request.headers["stackure-signature"])))
+            result = _mcp_verify(request)
             if not isinstance(result, User):
                 return _send_wsgi(start_response, *result)
 
