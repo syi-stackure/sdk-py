@@ -34,19 +34,23 @@ from .validation import is_uuid, validate_email
 
 
 _kept: list[http.client.HTTPConnection] = []
-_checks_failing_since: float | None = None
+_outage: tuple[float, float] | None = None
+_answered = False
 
 
 def note_failed_check() -> bool:
-    global _checks_failing_since
+    global _outage, _answered
     now = time.monotonic()
-    since = _checks_failing_since = _checks_failing_since or now
+    since, last_failure = _outage or (now, now)
+    if _answered and now - last_failure > MAX_CHECK_OUTAGE_S:
+        since = now
+    _outage, _answered = (since, now), False
     return now - since > MAX_CHECK_OUTAGE_S
 
 
 def _note_answered_check() -> None:
-    global _checks_failing_since
-    _checks_failing_since = None
+    global _answered
+    _answered = True
 
 
 def drop_kept() -> None:

@@ -7,23 +7,32 @@ from unittest import mock
 
 from stub import BODY, SESSION, stub
 
-from stackure import StackureError, auth, mcp, verify
+from stackure import StackureError, auth, logout, mcp, verify
 
-STEPS = [
+CHECKS = [
     ("refused app", 0, 403, "ERROR"),
     ("unknown app", 0, 400, "ERROR"),
     ("over the rate limit", 0, 429, "ERROR"),
     ("first 5xx, a refusal long before", 61, 500, "INFO"),
-    ("5xx for under a minute", 59, 500, "INFO"),
-    ("visitor without a session", 0, None, ""),
-    ("5xx for over a minute", 2, 500, "ERROR"),
+    ("answered in an outage", 30, 200, ""),
+    ("5xx for under a minute", 20, 500, "INFO"),
+    ("5xx for over a minute, others answered", 15, 500, "ERROR"),
     ("refused in an outage", 0, 403, "ERROR"),
     ("5xx after a refusal", 0, 500, "ERROR"),
     ("answered", 0, 200, ""),
-    ("5xx after an answer", 0, 500, "INFO"),
-    ("timeout", 0, "timeout", "INFO"),
-    ("network failure", 0, "network", "INFO"),
+    ("5xx a minute after the last, answered between", 61, 500, "INFO"),
+    ("visitor without a session", 0, None, ""),
+    ("5xx a minute after the last, none answered", 61, 500, "ERROR"),
     ("answered again", 0, 200, ""),
+    ("timeout", 61, "timeout", "INFO"),
+    ("network failure", 0, "network", "INFO"),
+    ("answered at last", 0, 200, ""),
+]
+SIGN_OUTS = [
+    ("first 5xx", 61, 500, "INFO"),
+    ("refused", 0, 403, "ERROR"),
+    ("signed out", 0, 200, ""),
+    ("5xx for over a minute, a sign-out between", 61, 500, "ERROR"),
 ]
 
 
@@ -32,6 +41,7 @@ ENVIRON = {
     "PATH_INFO": "/",
     "HTTP_HOST": "app.example.com",
     "HTTP_X_FORWARDED_PROTO": "https",
+    "HTTP_SEC_FETCH_SITE": "same-origin",
     "HTTP_COOKIE": SESSION,
 }
 
@@ -63,21 +73,37 @@ class CheckLevel(unittest.TestCase):
         self.addCleanup(logger.setLevel, level)
         self.addCleanup(setattr, logger, "propagate", propagate)
 
-    def test_a_failed_check_is_an_error_only_when_it_is_refused_or_lasts(self):
+    def test_a_failed_call_is_an_error_only_when_it_is_refused_or_lasts(self):
         ahead, monotonic = 0, time.monotonic
+        kinds = [
+            ("auth", auth()(lambda environ, start_response: []), CHECKS),
+            ("mcp", mcp()(lambda environ, start_response: []), CHECKS),
+            ("logout", lambda environ, start_response: logout(environ), SIGN_OUTS),
+        ]
         with mock.patch("time.monotonic", lambda: monotonic() + ahead):
-            for wrap in (auth, mcp):
-                app = wrap()(lambda environ, start_response: [])
-                for name, seconds, does, level in STEPS:
-                    if does is None and wrap is mcp:
+            for kind, app, steps in kinds:
+                for name, seconds, does, level in steps:
+                    if does is None and kind == "mcp":
                         continue
-                    with self.subTest(wrap.__name__, step=name):
+                    with self.subTest(kind, step=name):
                         ahead += seconds
                         stub.reset(BODY, does if isinstance(does, int) else 200)
                         stub.act = answer_nothing(does)
                         self.lines.clear()
-                        app(ENVIRON | ({} if does else {"HTTP_COOKIE": ""}), lambda *_: None)
+                        environ = ENVIRON | {"REQUEST_METHOD": "POST" if kind == "logout" else "GET"}
+                        app(environ | ({} if does else {"HTTP_COOKIE": ""}), lambda *_: None)
                         self.assertEqual(self.lines, [level] if level else [])
+
+    def test_a_failed_localhost_sign_in_is_info(self):
+        stub.reset(BODY, 403)
+        environ = {
+            "REQUEST_METHOD": "GET",
+            "PATH_INFO": "/",
+            "HTTP_HOST": "localhost:3000",
+            "HTTP_COOKIE": f"stackure_code={'a' * 64}",
+        }
+        list(auth()(lambda environ, start_response: [])(environ, lambda *_: None))
+        self.assertEqual(self.lines, ["INFO"])
 
     def test_an_unset_app_id_or_a_wrong_request_is_an_error_at_once(self):
         with mock.patch("stackure.client.app_id", side_effect=StackureError("validation", "STACKURE_APP_ID is not set")):

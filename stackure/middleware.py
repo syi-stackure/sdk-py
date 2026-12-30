@@ -199,14 +199,14 @@ def _validate(
     return session, renewed
 
 
-def _log_check_error(exc: Exception) -> None:
+def _log_failed_call(what: str, exc: Exception) -> None:
     refused = not isinstance(exc, StackureError) or exc.code == "validation" or (exc.status_code or 0) // 100 == 4
     level = logging.ERROR if refused or note_failed_check() else logging.INFO
-    _logger.log(level, "stackure: verification error: %s", exc)
+    _logger.log(level, "stackure: %s: %s", what, exc)
 
 
 def _verify_failed(exc: Exception) -> VerifyError:
-    _log_check_error(exc)
+    _log_failed_call("verification error", exc)
     return VerifyError(500, "Authentication verification failed")
 
 
@@ -486,7 +486,7 @@ def _redeem(request: Request) -> _Reply | None:
     try:
         token = exchange_code(code, cookie(request, VERIFIER_COOKIE), request)
     except Exception as exc:
-        _logger.error("stackure: localhost sign-in failed: %s", exc)
+        _logger.info("stackure: localhost sign-in failed: %s", exc)
         if _accepts_html(request):
             return 303, [("Location", _failure_page("localhostFailed")), *clear], b""
         return (
@@ -748,7 +748,7 @@ def _mcp_verify(request: Request) -> User | tuple[int, list[tuple[str, str]], by
     try:
         user, challenge, waiting = validate_mcp(_mcp_url(request), _bearer(request), request)
     except Exception as exc:
-        _log_check_error(exc)
+        _log_failed_call("verification error", exc)
         return 503, [json_type], b'{"error":"unavailable"}'
     note_events(waiting)
 
@@ -848,5 +848,5 @@ def logout(request: Any) -> Redirect:
             sign_out(session_token(normalised), normalised)
             path = HOME_PAGE
     except Exception as exc:
-        _logger.error("stackure: sign-out error: %s", exc)
+        _log_failed_call("sign-out error", exc)
     return Redirect(303, [("Location", base_url() + path), *clear])

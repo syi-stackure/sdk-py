@@ -38,6 +38,10 @@ A page on a sibling subdomain sends the session cookie too, so check `Origin` be
 
 Serve it with gunicorn, uvicorn or another server, never gevent's `pywsgi` or `wsgiref`, which let another site under your domain replace a person's session; with gevent use `gunicorn -k gevent`.
 
+## Logs
+
+A sign-in check that can't reach Stackure is logged at info, and at error once such failures go on for over 60 seconds. A process that lives for one request never reaches 60 seconds, so there an outage shows at your host, not in the SDK's log.
+
 ## Docs
 
 - Guide and reference: [stackure.com/docs/python](https://stackure.com/docs/python)
