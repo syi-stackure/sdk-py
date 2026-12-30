@@ -15,6 +15,7 @@ from .config import (
     EXCHANGE_PATH,
     MAGIC_LINK_PATH,
     MAX_CHECK_OUTAGE_S,
+    MAX_OUTAGE_GAP_S,
     MAX_RETRIES,
     PLATFORM_COOKIE,
     REQUEST_TIMEOUT_S,
@@ -42,7 +43,7 @@ def note_failed_check() -> bool:
     global _outage, _answered
     now = time.monotonic()
     since, last_failure = _outage or (now, now)
-    if _answered and now - last_failure > MAX_CHECK_OUTAGE_S:
+    if _answered and now - last_failure > MAX_OUTAGE_GAP_S:
         since = now
     _outage, _answered = (since, now), False
     return now - since > MAX_CHECK_OUTAGE_S

@@ -40,7 +40,7 @@ Serve it with gunicorn, uvicorn or another server, never gevent's `pywsgi` or `w
 
 ## Logs
 
-A sign-in check that can't reach Stackure is logged at info, and at error once such failures go on for over 60 seconds. A process that lives for one request never reaches 60 seconds, so there an outage shows at your host, not in the SDK's log.
+A sign-in check that can't reach Stackure is logged at info, and at error once such failures go on for over 60 seconds. They're over once a check is answered and none has failed for over 10 minutes. A process that lives for one request never reaches 60 seconds, so there an outage shows at your host, not in the SDK's log.
 
 ## Docs
 
